@@ -1,21 +1,45 @@
-const { FFmpeg } = window.FFmpegWASM;
+// Use toBlobURL for CORS-safe FFmpeg core loading
+const { FFmpeg } = window.FFmpeg;
+const { toBlobURL } = window.FFmpegUtil;
+
 const ffmpeg = new FFmpeg();
-const coreBaseURL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd';
+const coreBaseURL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd';
 
 let progressListener = null;
 
 async function initFFmpeg() {
   try {
+    console.log('[FFmpeg] Starting initialization...');
+
+    // Use toBlobURL to wrap core assets for CORS safety
+    const coreURL = await toBlobURL(`${coreBaseURL}/ffmpeg-core.js`, 'text/javascript');
+    const wasmURL = await toBlobURL(`${coreBaseURL}/ffmpeg-core.wasm`, 'application/wasm');
+
+    console.log('[FFmpeg] Blob URLs created successfully');
+    console.log('[FFmpeg] Core URL:', coreURL);
+    console.log('[FFmpeg] WASM URL:', wasmURL);
+
     await ffmpeg.load({
-      coreURL: `${coreBaseURL}/ffmpeg-core.js`,
-      wasmURL: `${coreBaseURL}/ffmpeg-core.wasm`
+      coreURL,
+      wasmURL
     });
 
     window.ffmpegLoaded = true;
-    console.log('FFmpeg Loaded');
+    console.log('[FFmpeg] Successfully loaded and initialized');
   } catch (error) {
-    console.error('Failed to load FFmpeg', error);
-    alert('FFmpeg could not initialize. Check that the site is served with the required security headers and that your browser supports SharedArrayBuffer.');
+    console.error('[FFmpeg] Initialization failed:', error);
+    console.error('[FFmpeg] Error message:', error.message);
+    console.error('[FFmpeg] Error stack:', error.stack);
+    
+    alert(
+      'FFmpeg failed to initialize.\n\n' +
+      'Error: ' + error.message + '\n\n' +
+      'Please ensure:\n' +
+      '1. The site is served with COOP/COEP headers\n' +
+      '2. Your browser supports SharedArrayBuffer\n' +
+      '3. Check the browser console for details'
+    );
+    
     throw error;
   }
 }
@@ -29,6 +53,7 @@ function formatDuration(totalSeconds) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  console.log('[App] DOM loaded, initializing...');
   const videoInput = document.getElementById('videoInput');
   const videoPreviewWrap = document.getElementById('videoPreviewWrap');
   const videoPreview = document.getElementById('videoPreview');
@@ -126,7 +151,7 @@ document.addEventListener('DOMContentLoaded', () => {
       try {
         await ffmpeg.deleteFile(fileName);
       } catch (error) {
-        console.warn(`Unable to delete ${fileName} from FFmpeg memory`, error);
+        console.warn(`[FFmpeg] Unable to delete ${fileName} from memory:`, error);
       }
     }
 
@@ -196,34 +221,43 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function resetNewProject() {
-    await clearFFmpegMemory();
+    try {
+      await clearFFmpegMemory();
 
-    clearGeneratedClips();
-    clearError();
-    resetPreview();
-    releaseCurrentObjectUrl();
-    videoInput.value = '';
-    segmentDurationSelect.value = '10';
-    resolutionSelect.value = 'original';
-    selectedSegmentDurationSeconds = Number(segmentDurationSelect.value);
-    selectedResolution = resolutionSelect.value;
-    selectedVideoFile = null;
-    uploadedVideoDurationSeconds = 0;
-    totalClips = 0;
-    currentClipIndex = 0;
-    setProgress(0);
-    setStatusText('Waiting for a valid video...');
-    setProcessEnabled(false);
-    setProcessingState(false);
+      clearGeneratedClips();
+      clearError();
+      resetPreview();
+      releaseCurrentObjectUrl();
+      videoInput.value = '';
+      segmentDurationSelect.value = '10';
+      resolutionSelect.value = 'original';
+      selectedSegmentDurationSeconds = Number(segmentDurationSelect.value);
+      selectedResolution = resolutionSelect.value;
+      selectedVideoFile = null;
+      uploadedVideoDurationSeconds = 0;
+      totalClips = 0;
+      currentClipIndex = 0;
+      setProgress(0);
+      setStatusText('Waiting for a valid video...');
+      setProcessEnabled(false);
+      setProcessingState(false);
+
+      console.log('[App] Project reset successfully');
+    } catch (error) {
+      console.error('[App] Failed to reset project:', error);
+      alert('Unable to start a new project. Please refresh the page and try again.');
+    }
   }
 
   function runHealthCheck() {
     if (self.crossOriginIsolated) {
+      console.log('[App] Cross-origin isolation verified');
       securityWarning.textContent = '';
       securityWarning.classList.add('hidden');
       return true;
     }
 
+    console.warn('[App] Cross-origin isolation NOT detected');
     securityWarning.textContent = 'Security headers not detected. FFmpeg will not work.';
     securityWarning.classList.remove('hidden');
     return false;
@@ -238,6 +272,8 @@ document.addEventListener('DOMContentLoaded', () => {
     let totalSegments = 0;
 
     try {
+      console.log('[App] Starting video processing...');
+
       await clearFFmpegMemory();
       clearGeneratedClips();
       generatedVideoBlobs = [];
@@ -249,6 +285,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const inputFileName = 'input.mp4';
       const inputData = new Uint8Array(await selectedVideoFile.arrayBuffer());
 
+      console.log('[FFmpeg] Writing input file:', inputFileName, 'Size:', inputData.length);
       await ffmpeg.writeFile(inputFileName, inputData);
 
       const totalDuration = Math.ceil(uploadedVideoDurationSeconds);
@@ -258,11 +295,13 @@ document.addEventListener('DOMContentLoaded', () => {
       const isOriginalResolution = selectedResolution === 'original';
       const targetHeight = isOriginalResolution ? null : Number(selectedResolution);
 
+      console.log('[App] Processing:', totalSegments, 'segments of', segmentDuration, 's each');
+
       if (progressListener) {
         try {
           ffmpeg.off('progress', progressListener);
         } catch (error) {
-          console.warn('Unable to remove previous FFmpeg progress listener', error);
+          console.warn('[FFmpeg] Unable to remove previous progress listener', error);
         }
       }
 
@@ -296,21 +335,27 @@ document.addEventListener('DOMContentLoaded', () => {
         ffmpegArgs.push(outputFileName);
         generatedClipFileNames.push(outputFileName);
 
+        console.log('[FFmpeg] Executing:', ffmpegArgs.join(' '));
         await ffmpeg.exec(ffmpegArgs);
 
         const outputData = await ffmpeg.readFile(outputFileName);
         const outputBlob = new Blob([outputData], { type: 'video/mp4' });
 
+        console.log('[FFmpeg] Clip', currentClipIndex, 'size:', outputBlob.size, 'bytes');
         generatedVideoBlobs.push(outputBlob);
       }
 
       setStatusText('Finalizing...');
       setProgress(100);
       displayGeneratedClips(generatedVideoBlobs);
+      console.log('[App] Processing complete. Generated', generatedVideoBlobs.length, 'clips');
     } catch (error) {
-      console.error('Failed to process video', error);
+      console.error('[App] Video processing failed:', error);
+      console.error('[App] Error message:', error.message);
+      console.error('[App] Error stack:', error.stack);
+
       showError('Video processing failed. Please check browser support and deployment headers.');
-      alert('Video processing failed. If this is a supported browser, confirm that the site is served with COOP/COEP headers.');
+      alert('Video processing failed.\n\nError: ' + error.message + '\n\nIf this is a supported browser, confirm that the site is served with COOP/COEP headers.');
       setStatusText('Processing failed.');
     } finally {
       setProcessingState(false);
@@ -319,7 +364,7 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
           ffmpeg.off('progress', progressListener);
         } catch (error) {
-          console.warn('Unable to remove FFmpeg progress listener', error);
+          console.warn('[FFmpeg] Unable to remove progress listener', error);
         }
 
         progressListener = null;
@@ -329,10 +374,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   segmentDurationSelect.addEventListener('change', () => {
     selectedSegmentDurationSeconds = Number(segmentDurationSelect.value);
+    console.log('[App] Segment duration changed to:', selectedSegmentDurationSeconds, 's');
   });
 
   resolutionSelect.addEventListener('change', () => {
     selectedResolution = resolutionSelect.value;
+    console.log('[App] Resolution changed to:', selectedResolution);
   });
 
   videoInput.addEventListener('change', () => {
@@ -359,8 +406,11 @@ document.addEventListener('DOMContentLoaded', () => {
       videoInput.value = '';
       releaseCurrentObjectUrl();
       setProcessEnabled(false);
+      console.warn('[App] Non-MP4 file rejected:', file.name);
       return;
     }
+
+    console.log('[App] MP4 file selected:', file.name, 'Size:', file.size, 'bytes');
 
     currentObjectUrl = URL.createObjectURL(file);
     videoPreview.src = currentObjectUrl;
@@ -374,6 +424,7 @@ document.addEventListener('DOMContentLoaded', () => {
         resetPreview();
         releaseCurrentObjectUrl();
         setProcessEnabled(false);
+        console.warn('[App] Video duration exceeds 60 minutes:', durationSeconds, 's');
 
         return;
       }
@@ -383,6 +434,8 @@ document.addEventListener('DOMContentLoaded', () => {
       videoDuration.textContent = `Duration: ${formatDuration(durationSeconds)}`;
       videoPreviewWrap.classList.remove('hidden');
       setProcessEnabled(true);
+
+      console.log('[App] Video metadata loaded. Duration:', durationSeconds, 's');
     };
 
     videoPreview.onerror = () => {
@@ -391,32 +444,40 @@ document.addEventListener('DOMContentLoaded', () => {
       resetPreview();
       releaseCurrentObjectUrl();
       setProcessEnabled(false);
+      console.error('[App] Failed to load video preview');
     };
   });
 
   downloadAllButton.addEventListener('click', () => {
+    console.log('[App] Downloading', generatedClipUrls.length, 'clips');
     downloadAllClips();
   });
 
   newProjectButton.addEventListener('click', () => {
+    console.log('[App] Starting new project');
     resetNewProject().catch((error) => {
-      console.error('Failed to reset project', error);
+      console.error('[App] Failed to reset project', error);
       alert('Unable to start a new project. Please refresh the page and try again.');
     });
   });
 
   processVideoButton.addEventListener('click', () => {
+    console.log('[App] Process button clicked');
     processVideo().catch((error) => {
-      console.error('Failed to process video', error);
+      console.error('[App] Process video threw uncaught error:', error);
       showError('Video processing failed.');
       setStatusText('Processing failed.');
       setProcessingState(false);
     });
   });
 
+  // Health check and FFmpeg initialization
   if (runHealthCheck()) {
+    console.log('[App] Running FFmpeg initialization...');
     initFFmpeg().catch((error) => {
-      console.error('Failed to load FFmpeg', error);
+      console.error('[App] FFmpeg init failed in startup:', error);
     });
+  } else {
+    console.error('[App] Health check failed - cross-origin isolation missing');
   }
 });
